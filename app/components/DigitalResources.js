@@ -2,6 +2,7 @@
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react'
 import {Archive,ArrowDownToLine,BookOpen,BookMarked,CheckCircle2,ChevronDown,ClipboardList,File,FileImage,FileSpreadsheet,FileText,Folder,FolderOpen,GraduationCap,Grid2X2,Heart,LibraryBig,List,LockKeyhole,Plus,RefreshCw,Search,ShieldCheck,UploadCloud,X,Eye,Pencil,Presentation,ScrollText} from 'lucide-react'
 import s from './DigitalResources.module.css'
+import DigitalPdfPreview from './DigitalPdfPreview'
 
 const BUCKET='digital-resources', TABLE='digital_resources', FAV='digital_resource_favorites'
 const MAX=25*1024*1024, PREVIEW_MAX=5*1024*1024
@@ -171,9 +172,12 @@ export default function DigitalResources({supabase,profile}){
    if(['xlsx','docx','csv','txt'].includes(extension)&&x.file_size>PREVIEW_MAX){if(token===previewToken.current)setPreview({item:x,warning:'Bu dosya önizleme boyut sınırını aşıyor. Orijinal dosyayı indirebilirsiniz.'});return}
    const {data,error}=await supabase.storage.from(BUCKET).download(x.storage_path);if(error)throw error
    if(token!==previewToken.current)return
-   if(kind==='pdf'||kind==='image'){
-    if(kind==='pdf'&&!(await data.slice(0,5).text()).startsWith('%PDF-'))throw Error('Geçerli PDF başlığı bulunamadı.')
+   if(kind==='pdf'){
+    const header=await data.slice(0,1024).text()
+    if(!header.includes('%PDF-'))throw Error('Geçerli PDF başlığı bulunamadı.')
     if(token!==previewToken.current)return
+    setPreview({item:x,blob:data,kind})
+   }else if(kind==='image'){
     blobUrl.current=URL.createObjectURL(new Blob([data],{type:format(x.file_name)[0]}));setPreview({item:x,url:blobUrl.current,kind})
    }else if(extension==='xlsx'){
     const E=await import('exceljs'),wb=new (E.default||E).Workbook();await wb.xlsx.load(await data.arrayBuffer())
@@ -221,7 +225,7 @@ export default function DigitalResources({supabase,profile}){
     <div className={s.modalActions}><button type="button" className={s.outline} disabled={saving} onClick={closeEditor}>Vazgeç</button><button className={s.primary} type="submit" disabled={saving}>{saving?'Kaydediliyor…':editor.id?'Değişiklikleri kaydet':editor.status==='draft'?'Taslak kaydet':'Yükle ve yayımla'}</button></div>
    </form></div></div>}
   {preview&&<div className={s.overlay}><div className={s.previewModal} role="dialog" aria-modal="true" aria-labelledby="resource-preview-title" tabIndex={-1} ref={dialogRef}><div className={s.modalHeader}><div><h3 id="resource-preview-title">{preview.item.title}</h3><p>{preview.item.file_name} · {size(preview.item.file_size)}</p></div><button className={s.iconButton} aria-label="Kapat" onClick={closePreview}><X size={22}/></button></div><div className={s.previewBody}>
-   {preview.loading?<div className={s.loading}><RefreshCw className={s.spin} size={27}/> Dosya açılıyor…</div>:preview.kind==='pdf'?<iframe title="PDF önizleme" src={preview.url} className={s.pdf}/>:preview.kind==='image'?<img alt={preview.item.title} src={preview.url} className={s.previewImage}/>:preview.kind==='sheet'?<><div className={s.sheetBar}><select aria-label="Çalışma sayfası" value={sheet} onChange={e=>setSheet(Number(e.target.value))}>{preview.sheets.map((x,i)=><option value={i} key={i}>{x.name}</option>)}</select><span>Önizleme · İlk 100 satır / 20 sütun</span></div><div className={s.sheetWrap}><table><tbody>{preview.sheets[sheet]?.rows.map((row,i)=><tr key={i}><th>{i+1}</th>{row.map((v,j)=><td key={j}>{v}</td>)}</tr>)}</tbody></table></div></>:preview.kind==='text'?<><p className={s.previewHint}>Metin önizleme · Tam biçimlendirme için orijinal dosyayı indirin.</p><pre className={s.textPreview}>{preview.text}</pre></>:<div className={s.empty}><File size={38}/><p>{preview.warning}</p></div>}
+   {preview.loading?<div className={s.loading}><RefreshCw className={s.spin} size={27}/> Dosya açılıyor…</div>:preview.kind==='pdf'?<DigitalPdfPreview key={preview.item.id} blob={preview.blob} title={preview.item.title}/>:preview.kind==='image'?<img alt={preview.item.title} src={preview.url} className={s.previewImage}/>:preview.kind==='sheet'?<><div className={s.sheetBar}><select aria-label="Çalışma sayfası" value={sheet} onChange={e=>setSheet(Number(e.target.value))}>{preview.sheets.map((x,i)=><option value={i} key={i}>{x.name}</option>)}</select><span>Önizleme · İlk 100 satır / 20 sütun</span></div><div className={s.sheetWrap}><table><tbody>{preview.sheets[sheet]?.rows.map((row,i)=><tr key={i}><th>{i+1}</th>{row.map((v,j)=><td key={j}>{v}</td>)}</tr>)}</tbody></table></div></>:preview.kind==='text'?<><p className={s.previewHint}>Metin önizleme · Tam biçimlendirme için orijinal dosyayı indirin.</p><pre className={s.textPreview}>{preview.text}</pre></>:<div className={s.empty}><File size={38}/><p>{preview.warning}</p></div>}
    </div><div className={s.modalActions}><button className={s.outline} onClick={closePreview}>Kapat</button><button className={s.primary} disabled={!!action} onClick={()=>download(preview.item)}><ArrowDownToLine size={18}/> {action?'Hazırlanıyor…':'Orijinal dosyayı indir'}</button></div></div></div>}
  </div>
 }

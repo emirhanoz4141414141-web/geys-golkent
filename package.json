@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test:optical": "node --experimental-default-type=module --test tests/optical-photo-synthetic.test.mjs"
+    "test:optical": "node --experimental-default-type=module --test tests/optical-photo-synthetic.test.mjs",
+    "prebuild": "node scripts/prepare-pdfjs.mjs",
+    "predev": "node scripts/prepare-pdfjs.mjs"
   },
   "dependencies": {
     "@supabase/ssr": "latest",
@@ -21,7 +23,8 @@
     "jspdf-autotable": "latest",
     "exceljs": "^4.4.0",
     "pdfmake": "^0.2.20",
-    "qrcode": "^1.5.4"
+    "qrcode": "^1.5.4",
+    "pdfjs-dist": "6.5.438"
   },
   "devDependencies": {}
 }
