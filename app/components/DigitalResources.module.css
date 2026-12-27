@@ -134,3 +134,9 @@
 .readerList{display:grid;gap:7px;max-height:180px;overflow:auto;margin:8px 0}
 .readerList label{display:flex;align-items:center;gap:8px;cursor:pointer}
 .readerList input[type=checkbox]{width:18px;height:18px;flex:none}
+
+.cardActions{flex-wrap:wrap}
+.deleteBtn{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:36px;border:1px solid #fecaca;border-radius:9px;padding:6px 9px;background:#fff5f5;color:#9b1c1c;font-weight:700;cursor:pointer}
+.deleteBtn:hover:not(:disabled){background:#fee2e2}
+.deleteBtn:focus-visible{outline:2px solid #9b1c1c;outline-offset:2px}
+.deleteBtn:disabled{opacity:.55;cursor:not-allowed}

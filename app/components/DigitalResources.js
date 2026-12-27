@@ -1,6 +1,6 @@
 'use client'
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react'
-import {Archive,ArrowDownToLine,BookOpen,BookMarked,CheckCircle2,ChevronDown,ClipboardList,File,FileImage,FileSpreadsheet,FileText,FileVideo,Headphones,FileArchive,Folder,FolderOpen,GraduationCap,Grid2X2,Heart,LibraryBig,List,LockKeyhole,Plus,RefreshCw,Search,ShieldCheck,UploadCloud,X,Eye,Pencil,Presentation,ScrollText} from 'lucide-react'
+import {Archive,ArrowDownToLine,BookOpen,BookMarked,CheckCircle2,ChevronDown,ClipboardList,File,FileImage,FileSpreadsheet,FileText,FileVideo,Headphones,FileArchive,Folder,FolderOpen,GraduationCap,Grid2X2,Heart,LibraryBig,List,LockKeyhole,Plus,RefreshCw,Search,ShieldCheck,UploadCloud,X,Eye,Pencil,Trash2,Presentation,ScrollText} from 'lucide-react'
 import s from './DigitalResources.module.css'
 import DigitalPdfPreview from './DigitalPdfPreview'
 import {uploadResource,getMediaUrl,streamDownload,STREAM_LIMIT} from './DigitalResourceTransport'
@@ -37,7 +37,7 @@ const format=name=>formats[ext(name)]||['application/octet-stream','Dosya','text
 const cat=id=>categories.find(c=>c[0]===id)?.[1]||'Diğer Kaynaklar'
 const size=n=>{const unit=n>=1073741824?['GB',1073741824]:n>=1048576?['MB',1048576]:n>=1024?['KB',1024]:['B',1];return (n/unit[1]).toLocaleString('tr-TR',{maximumFractionDigits:1})+' '+unit[0]}
 const date=v=>new Intl.DateTimeFormat('tr-TR',{day:'numeric',month:'short',year:'numeric',timeZone:'Europe/Istanbul'}).format(new Date(v))
-const statusLabel={published:'Yayında',draft:'Taslak',archived:'Arşivde'}
+const statusLabel={published:'Yayında',draft:'Taslak',archived:'Arşivde',deleting:'Silme bekliyor'}
 const clean=(v)=>String(v||'').toLocaleLowerCase('tr-TR').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/ı/g,'i')
 const blank=(category='hafizlik')=>({title:'',description:'',category,folder_name:'',audience:'management',status:'published',teacherIds:[]})
 const errorText=e=>e?.message||'İşlem tamamlanamadı.'
@@ -105,7 +105,7 @@ export default function DigitalResources({supabase,profile,profiles=[],canView=t
  useEffect(()=>()=>{previewToken.current++;if(blobUrl.current)URL.revokeObjectURL(blobUrl.current);cancelUpload.current?.()},[])
  useEffect(()=>{if(!saving)return;const protect=e=>{e.preventDefault();e.returnValue=''};window.addEventListener('beforeunload',protect);return()=>window.removeEventListener('beforeunload',protect)},[saving])
  const visible=useMemo(()=>items.filter(x=>x.status==='published'),[items])
- const scope=useMemo(()=>items.filter(x=>tab==='favorites'?x.status==='published'&&favorites.has(x.id):x.status===tab),[items,tab,favorites])
+ const scope=useMemo(()=>items.filter(x=>tab==='favorites'?x.status==='published'&&favorites.has(x.id):(x.status===tab||(tab==='archived'&&x.status==='deleting'))),[items,tab,favorites])
  const folderNames=useMemo(()=>Array.from(new Set(scope.filter(x=>category==='all'||x.category===category).map(x=>x.folder_name).filter(Boolean))).sort((a,b)=>a.localeCompare(b,'tr')),[scope,category])
  const results=useMemo(()=>{
   const needle=clean(query.trim())
@@ -180,6 +180,27 @@ export default function DigitalResources({supabase,profile,profiles=[],canView=t
    if(r.error)throw r.error;setFavorites(prev=>{const next=new Set(prev);has?next.delete(x.id):next.add(x.id);return next})
   }catch(e){setError('Favoriler güncellenemedi. '+errorText(e))}finally{setAction('')}
  }
+ async function permanentlyDelete(x){
+  if(!manager||action||!['archived','deleting'].includes(x.status))return
+  if(x.status==='archived'&&!window.confirm('“'+x.file_name+'” dosyası kalıcı olarak silinecek. Bu işlem geri alınamaz. Devam edilsin mi?'))return
+  setAction('delete-'+x.id);setError('');setNotice('')
+  try{
+   const begin=await supabase.rpc('begin_digital_resource_deletion',{p_resource_id:x.id})
+   if(begin.error)throw begin.error
+   if(begin.data){
+    const removed=await supabase.storage.from(BUCKET).remove([begin.data])
+    if(removed.error)throw removed.error
+    const finish=await supabase.rpc('finish_digital_resource_deletion',{p_resource_id:x.id})
+    if(finish.error)throw finish.error
+   }
+   setItems(prev=>prev.filter(item=>item.id!==x.id))
+   setFavorites(prev=>new Set([...prev].filter(id=>id!==x.id)))
+   setNotice('Dosya kalıcı olarak silindi.')
+  }catch(e){
+   await refresh()
+   setError('Silme tamamlanamadı. Dosya arşivdeyse işlemi yeniden deneyiniz. '+errorText(e))
+  }finally{setAction('')}
+ }
  async function download(x){
   if(action)return;setAction('download-'+x.id);setError('')
   try{if(x.file_size>STREAM_LIMIT||['video','audio','archive'].includes(format(x.file_name)[2])){await streamDownload(supabase,BUCKET,x.storage_path,x.file_name)}else{const {data,error}=await supabase.storage.from(BUCKET).download(x.storage_path);if(error)throw error;saveBlob(data,x.file_name)}}
@@ -212,7 +233,7 @@ export default function DigitalResources({supabase,profile,profiles=[],canView=t
   }catch(e){if(token===previewToken.current)setPreview({item:x,warning:'Önizleme açılamadı. Orijinal dosyayı indirmeyi deneyiniz.'})}
  }
  if(!allowed)return <div className={s.empty}><LockKeyhole size={36}/><h3>Bu alan için erişim yetkiniz yok.</h3></div>
- const tabs=[['published','Tüm kaynaklar',visible.length],['favorites','Favorilerim',visible.filter(x=>favorites.has(x.id)).length],...(manager?[['draft','Taslaklar',items.filter(x=>x.status==='draft').length],['archived','Arşiv',items.filter(x=>x.status==='archived').length]]:[])]
+ const tabs=[['published','Tüm kaynaklar',visible.length],['favorites','Favorilerim',visible.filter(x=>favorites.has(x.id)).length],...(manager?[['draft','Taslaklar',items.filter(x=>x.status==='draft').length],['archived','Arşiv',items.filter(x=>x.status==='archived'||x.status==='deleting').length]]:[])]
  return <div className={s.root}>
   <section className={s.hero}>
    <div className={s.heroBody}><div className={s.eyebrow}><LibraryBig size={17}/> E-GÖLKENT · EĞİTİM KAYNAKLARI</div><h2>Bilgiye tek noktadan<br/>erişim.</h2><p>Ders materyallerini, eğitim dokümanlarını ve kurumsal kaynakları keşfedin.</p><div className={s.heroActions}>{manager&&<button className={s.heroPrimary} onClick={add}><Plus size={19}/> Kaynak yükle</button>}<button className={s.heroSecondary} onClick={refresh} disabled={loading}><RefreshCw size={16} className={loading?s.spin:''}/> Yenile</button></div></div>
@@ -231,7 +252,11 @@ export default function DigitalResources({supabase,profile,profiles=[],canView=t
     <div className={view==='grid'?s.resourceGrid:s.resourceList}>{results.slice(0,limit).map(x=>{const [,label,tone,Icon]=format(x.file_name);return <article className={s.resource} key={x.id}>
      <div className={s.fileTop}><div className={s.fileIcon+' '+s[tone]}><Icon size={28}/></div><span className={s.format}>{label}</span>{x.audience!=='teachers'&&<span title={x.audience==='selected'?'Seçili öğreticiler ve idare':'Yalnızca idare'} className={s.restricted}><LockKeyhole size={14}/></span>}{x.status==='published'&&<button className={s.favorite+' '+(favorites.has(x.id)?s.favorited:'')} onClick={()=>toggleFavorite(x)} title={favorites.has(x.id)?'Favoriden çıkar':'Favoriye ekle'} aria-label={favorites.has(x.id)?'Favoriden çıkar':'Favoriye ekle'} aria-pressed={favorites.has(x.id)} disabled={!!action}><Heart size={19} fill={favorites.has(x.id)?'currentColor':'none'}/></button>}</div>
      <div className={s.fileBody}><small>{cat(x.category)}{x.folder_name?' / '+x.folder_name:''}{x.status!=='published'?' · '+statusLabel[x.status]:''}</small><h4 title={x.title}>{x.title}</h4>{x.description&&<p title={x.description}>{x.description}</p>}<div className={s.meta}><span>{size(x.file_size)}</span><span>·</span><span>{date(x.created_at)}</span></div></div>
-     <div className={s.cardActions}><button className={s.viewBtn} onClick={()=>open(x)}><Eye size={16}/> İncele</button><button className={s.downloadBtn} onClick={()=>download(x)} disabled={!!action} title="Dosyayı indir" aria-label={x.title+' dosyasını indir'}>{action==='download-'+x.id?<RefreshCw className={s.spin} size={17}/>:<ArrowDownToLine size={18}/>}</button>{manager&&<button className={s.downloadBtn} onClick={()=>edit(x)} title="Kaynağı düzenle" aria-label={x.title+' kaynağını düzenle'}><Pencil size={16}/></button>}</div>
+     <div className={s.cardActions}>{x.status!=='deleting'&&<><button className={s.viewBtn} onClick={()=>open(x)}><Eye size={16}/> İncele</button><button className={s.downloadBtn} onClick={()=>download(x)} disabled={!!action} title="Dosyayı indir" aria-label={x.title+' dosyasını indir'}>{action==='download-'+x.id?<RefreshCw className={s.spin} size={17}/>:<ArrowDownToLine size={18}/>}</button>{manager&&<button className={s.downloadBtn} onClick={()=>edit(x)} title="Kaynağı düzenle" aria-label={x.title+' kaynağını düzenle'} disabled={!!action}><Pencil size={16}/></button>}</>}
+      {manager&&['archived','deleting'].includes(x.status)&&<button type="button" className={s.deleteBtn} disabled={!!action} onClick={()=>permanentlyDelete(x)} aria-label={x.title+(x.status==='deleting'?' silmeyi tamamla':' kalıcı sil')}>
+       {action==='delete-'+x.id?<RefreshCw className={s.spin} size={16}/>:<Trash2 size={16}/>} {action==='delete-'+x.id?'Siliniyor…':x.status==='deleting'?'Silmeyi tamamla':'Kalıcı sil'}
+      </button>}
+     </div>
     </article>})}</div>}
    {!loading&&results.length>limit&&<button className={s.more} onClick={()=>setLimit(n=>n+24)}>Daha fazla göster <ChevronDown size={16}/></button>}
   </section>
