@@ -72,7 +72,7 @@ async function wordText(blob){
  throw Error('Word belgesi okunamadı.')
 }
 
-export default function DigitalResources({supabase,profile,profiles=[],canView=true}){
+export default function DigitalResources({supabase,profile,profiles=[],canView=true,notificationTarget}){
  const manager=profile?.active===true&&['admin','super_admin'].includes(profile.role)
  const allowed=profile?.active===true&&(manager||(profile.role==='teacher'&&canView))
  const [items,setItems]=useState([]),[favorites,setFavorites]=useState(new Set()),[loading,setLoading]=useState(true),[error,setError]=useState(''),[notice,setNotice]=useState('')
@@ -101,6 +101,16 @@ export default function DigitalResources({supabase,profile,profiles=[],canView=t
   }catch(e){setError('Kaynaklar yüklenemedi. '+errorText(e))}finally{setLoading(false)}
  },[supabase,profile?.id,allowed])
  useEffect(()=>{refresh()},[refresh])
+ useEffect(()=>{
+  if(!allowed||notificationTarget?.kind!=='digital_resource')return
+  let live=true
+  supabase.from(TABLE).select('*').eq('id',notificationTarget.target_id).eq('status','published').maybeSingle().then(({data,error:e})=>{
+   if(!live)return
+   if(e||!data){setError('Kaynak artık görüntülenemiyor.');return}
+   open(data)
+  })
+  return()=>{live=false}
+ },[notificationTarget?.activation,allowed])
  useEffect(()=>{setLimit(24)},[category,query,type,folder,sort,tab])
  useEffect(()=>()=>{previewToken.current++;if(blobUrl.current)URL.revokeObjectURL(blobUrl.current);cancelUpload.current?.()},[])
  useEffect(()=>{if(!saving)return;const protect=e=>{e.preventDefault();e.returnValue=''};window.addEventListener('beforeunload',protect);return()=>window.removeEventListener('beforeunload',protect)},[saving])

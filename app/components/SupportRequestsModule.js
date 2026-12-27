@@ -4,7 +4,7 @@ import {useEffect,useMemo,useRef,useState} from 'react'
 const types={suggestion:'Öneri',request:'Talep',complaint:'Şikâyet',thanks:'Teşekkür / Memnuniyet',technical:'Teknik Sorun',other:'Diğer'}
 const statuses={new:'Yeni',reviewing:'İnceleniyor',assigned:'Yönlendirildi',answered:'Cevaplandı',resolved:'Sonuçlandırıldı',closed:'Kapatıldı'}
 const auditLabels={parent_created:'Veli başvurusu oluşturuldu',management_opened:'Yönetim tarafından görüntülendi',assignment_changed:'İlgili kişi değiştirildi',management_reply:'Başvuru sahibine cevap verildi',internal_note_added:'Yönetim içi not eklendi',status_changed:'Başvuru durumu değiştirildi',update:'Başvuru güncellendi'}
-export default function SupportRequestsModule({supabase,profile,profiles}){
+export default function SupportRequestsModule({supabase,profile,profiles,notificationTarget}){
  const detailRequestRef=useRef(0)
  const [copiedTracking,setCopiedTracking]=useState(false)
  const [detailLoading,setDetailLoading]=useState(false)
@@ -13,6 +13,16 @@ export default function SupportRequestsModule({supabase,profile,profiles}){
  async function load(){const pageSize=500;const collected=[];let error=null;for(let start=0;start<100000;start+=pageSize){const x=await supabase.from('support_requests').select('*').order('created_at',{ascending:false}).order('id',{ascending:false}).range(start,start+pageSize-1);if(x.error){error=x.error;break}collected.push(...(x.data||[]));if((x.data||[]).length<pageSize)break}setLoading(false);if(error){setFeedback('Başvurular yüklenemedi: '+error.message);return}setRows(collected)}
  useEffect(()=>{load()},[])
  useLiveRefresh(supabase,['support_requests','support_request_messages'],load)
+ useEffect(()=>{
+  if(notificationTarget?.kind!=='support_new')return
+  let live=true
+  supabase.from('support_requests').select('*').eq('id',notificationTarget.target_id).maybeSingle().then(({data,error})=>{
+   if(!live)return
+   if(error||!data){setFeedback('Başvuru bulunamadı veya erişim yetkiniz yok.');return}
+   setFilter('all');setTypeFilter('all');setQ('');openDetail(data)
+  })
+  return()=>{live=false}
+ },[notificationTarget?.activation])
  const visible=useMemo(()=>rows.filter(r=>(filter==='all'||(filter==='open'?!['resolved','closed'].includes(r.status):filter==='private'?r.privacy_mode:filter==='pending'?['new','reviewing','assigned'].includes(r.status):r.status===filter))&&(typeFilter==='all'||r.request_type===typeFilter)&&(!q||[r.tracking_no,r.subject,r.description,r.complained_name].join(' ').toLocaleLowerCase('tr').includes(q.toLocaleLowerCase('tr')))).sort((a,b)=>sort==='oldest'?new Date(a.created_at)-new Date(b.created_at):new Date(b.created_at)-new Date(a.created_at)),[rows,filter,q,typeFilter,sort])
  const counts={pending:rows.filter(x=>['new','reviewing','assigned'].includes(x.status)).length,new:rows.filter(x=>x.status==='new').length,work:rows.filter(x=>['reviewing','assigned'].includes(x.status)).length,private:rows.filter(x=>x.privacy_mode).length,done:rows.filter(x=>['resolved','closed'].includes(x.status)).length}
  async function setStatus(status){if(!selected||busy)return;if(['resolved','closed'].includes(status)&&!window.confirm('Bu başvuruyu '+statuses[status].toLocaleLowerCase('tr-TR')+' olarak işaretlemek istediğinize emin misiniz?'))return;setBusy(true);const {error}=await supabase.rpc('support_management_set_status',{p_request_id:selected.id,p_status:status});setBusy(false);if(error){setFeedback(error.message);return}setFeedback('Başvuru durumu güncellendi.');const next={...selected,status};setSelected(next);await load();openDetail(next,{preserveDraft:true})}

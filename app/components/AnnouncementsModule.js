@@ -1,13 +1,13 @@
 'use client'
 import useLiveRefresh from '../hooks/useLiveRefresh'
-import {useEffect,useMemo,useState} from 'react'
+import {useEffect,useMemo,useRef,useState} from 'react'
 import {Bell,Plus,Trash2,CheckCircle2,Megaphone,RefreshCw} from 'lucide-react'
 
 const blank={title:'',body:'',category:'announcement',version_label:'',audience:['all'],requires_ack:false,is_published:true}
 const roleLabel={all:'Tüm Kullanıcılar',admin:'Yöneticiler',teacher:'Öğreticiler',staff:'Personel'}
 const categoryLabel={announcement:'Duyuru',update:'Güncelleme',important:'Önemli Duyuru'}
 
-export default function AnnouncementsModule({supabase,profile,institution,permissions,onUnreadChange}){
+export default function AnnouncementsModule({supabase,profile,institution,permissions,onUnreadChange,notificationTarget}){
  const isManager=['admin','super_admin'].includes(profile?.role)
  const canCreate=profile?.role==='super_admin'||!!permissions?.can_create
  const canDelete=profile?.role==='super_admin'||!!permissions?.can_delete
@@ -24,9 +24,28 @@ export default function AnnouncementsModule({supabase,profile,institution,permis
  }
  useEffect(()=>{if(profile?.id)load()},[profile?.id])
  useLiveRefresh(supabase,['announcements','announcement_reads','profiles'],load)
+ const scrolledNotice=useRef(null)
+ const [targetItem,setTargetItem]=useState(null)
+ useEffect(()=>{
+  setTargetItem(null)
+  if(notificationTarget?.kind!=='announcement')return
+  let live=true
+  supabase.from('announcements').select('*').eq('id',notificationTarget.target_id).eq('is_published',true).maybeSingle().then(({data,error})=>{
+   if(!live)return
+   if(error||!data){setMsg('Duyuru artık görüntülenemiyor.');return}
+   setTargetItem(data)
+  })
+  return()=>{live=false}
+ },[notificationTarget?.activation])
+ useEffect(()=>{
+  if(!targetItem||scrolledNotice.current===notificationTarget?.activation)return
+  const el=document.getElementById('notice-announcement-'+targetItem.id)
+  if(el){scrolledNotice.current=notificationTarget?.activation;el.scrollIntoView({behavior:'smooth',block:'center'});el.focus({preventScroll:true})}
+ },[targetItem,items])
+ const displayItems=targetItem&&!items.some(x=>x.id===targetItem.id)?[targetItem,...items]:items
  const readMap=useMemo(()=>Object.fromEntries(reads.map(x=>[x.announcement_id,x])),[reads])
  const unread=items.filter(x=>x.is_published&&!readMap[x.id]).length
- const eligible=item=>people.filter(p=>(item.audience||['all']).includes('all')||(item.audience||[]).includes(p.role))
+ const eligible=item=>people.filter(p=>(item.audience||['all']).includes('all')||((item.audience||[]).includes(p.role)||(p.role==='super_admin'&&(item.audience||[]).includes('admin'))))
  const managerStats=item=>{const target=eligible(item),rr=allReads.filter(x=>x.announcement_id===item.id&&target.some(p=>p.id===x.user_id));return {target,read:rr,readCount:rr.length,ackCount:rr.filter(x=>x.acknowledged_at).length,unreadCount:Math.max(0,target.length-rr.length)}}
  useEffect(()=>{onUnreadChange?.(unread)},[unread,onUnreadChange])
  async function mark(item,ack=false){
@@ -71,7 +90,7 @@ export default function AnnouncementsModule({supabase,profile,institution,permis
    <button disabled={busy}>{busy?'Yayımlanıyor...':'Duyuruyu Yayımla'}</button>
   </form>}
   <div className="annStats"><div><b>{items.length}</b><span>Toplam duyuru</span></div><div><b>{isManager?items.reduce((n,x)=>n+managerStats(x).unreadCount,0):unread}</b><span>{isManager?'Kurum genelinde okunmamış':'Okunmamış'}</span></div><div><b>{items.filter(x=>x.category==='update').length}</b><span>Sistem güncellemesi</span></div></div>
-  <div className="annList">{items.length===0?<section className="panel annEmpty"><Bell size={28}/><b>Henüz yayımlanmış duyuru bulunmuyor.</b></section>:items.map(item=>{const rd=readMap[item.id];return <article className={'panel annCard '+(!rd?'unread':'')} key={item.id}>
+  <div className="annList">{displayItems.length===0?<section className="panel annEmpty"><Bell size={28}/><b>Henüz yayımlanmış duyuru bulunmuyor.</b></section>:displayItems.map(item=>{const rd=readMap[item.id];return <article className={'panel annCard '+(!rd?'unread':'')} key={item.id} id={'notice-announcement-'+item.id} tabIndex={-1} style={targetItem?.id===item.id?{outline:'2px solid #18745b',outlineOffset:'4px'}:undefined}>
    <div className="annCardTop"><div className="annTags"><span className={'annType '+item.category}>{categoryLabel[item.category]||'Duyuru'}</span>{item.version_label&&<span className="annVersion">{item.version_label}</span>}{!rd&&<span className="annNew">YENİ</span>}</div><time>{new Date(item.published_at).toLocaleDateString('tr-TR',{day:'2-digit',month:'long',year:'numeric'})}</time></div>
    <h3>{item.title}</h3><p className="annBody">{item.body}</p>
    <div className="annMeta"><span>Hedef: {(item.audience||['all']).map(x=>roleLabel[x]||x).join(', ')}</span>{item.requires_ack&&<span>Okundu onayı isteniyor</span>}</div>
