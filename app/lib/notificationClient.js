@@ -21,6 +21,15 @@ function signal(worker,type,binding){
  })
 }
 async function registration(){return 'serviceWorker' in navigator?await navigator.serviceWorker.getRegistration('/'):null}
+let lastWorkerUpdate=0
+async function refreshWorker(reg,force=false){
+ if(!reg?.active?.scriptURL?.endsWith('/notification-worker.js'))return
+ const now=Date.now()
+ if(!force&&now-lastWorkerUpdate<60000)return
+ lastWorkerUpdate=now
+ // Keep the existing subscription and device binding when the worker script changes.
+ await reg.update().catch(()=>{})
+}
 export async function clearDevice(supabase,userId){
  if(typeof window==='undefined')return
  const old=readRecord(),reg=await registration().catch(()=>null)
@@ -38,7 +47,8 @@ export async function currentDevice(supabase,userId){
  const old=readRecord()
  if(old&&old.user!==userId){await clearDevice(supabase,userId);return false}
  if(pushSupport()!=='supported'||!old?.binding)return false
- const reg=await registration(),sub=await reg?.pushManager.getSubscription()
+ const reg=await registration();await refreshWorker(reg)
+ const sub=await reg?.pushManager.getSubscription()
  if(!sub)return false
  const {data,error}=await supabase.rpc('notification_device_status',{p_binding:old.binding})
  if(error)return false
@@ -68,6 +78,7 @@ export async function enableDevice(supabase,userId){
 export async function sendDeviceTest(supabase,userId){
  const record=readRecord()
  if(!record?.binding||record.user!==userId)throw new Error('Önce bu cihazda bildirimleri etkinleştirin.')
+ await refreshWorker(await registration().catch(()=>null),true)
  const {data,error}=await supabase.rpc('notification_send_test',{p_binding:record.binding})
  if(error)throw new Error(error.code==='22023'?'Yeni bir test için bir dakika bekleyiniz.':'Test bildirimi sıraya alınamadı.')
  return data
