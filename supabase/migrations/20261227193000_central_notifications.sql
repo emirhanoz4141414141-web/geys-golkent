@@ -8,7 +8,7 @@ grant usage on schema eg_notification to authenticated, service_role;
 create table public.notification_inbox (
   id uuid primary key default gen_random_uuid(),
   recipient_id uuid not null references public.profiles(id) on delete cascade,
-  kind text not null check (kind in ('support_new','support_reply','announcement','digital_resource')),
+  kind text not null check (kind in ('support_new','support_reply','announcement','digital_resource','test')),
   target_id uuid not null,
   event_id uuid not null,
   priority text not null default 'normal' check (priority in ('normal','important','urgent')),
@@ -85,6 +85,7 @@ select eg_notification.active_user(p_user) and case p_kind
           and x.module='digital_resources' and x.can_view is not true)
           and (d.audience='teachers' or (d.audience='selected' and exists(
             select 1 from public.digital_resource_readers dr where dr.resource_id=d.id and dr.teacher_id=p_user))))))
+  when 'test' then p_user=p_target
   else false end;
 $$;
 
@@ -293,6 +294,75 @@ language sql stable security invoker set search_path='' as $$select eg_notificat
 create function public.notification_finish(p_id uuid,p_lease uuid,p_outcome text,p_code text) returns void
 language sql security invoker set search_path='' as $$select eg_notification.finish_delivery(p_id,p_lease,p_outcome,p_code)$$;
 
+-- Dedicated least-privilege worker credential: only a SHA-256 digest is stored.
+-- The deployment configures the digest separately; no credentials are in this migration.
+create table eg_notification.worker_config (
+  singleton boolean primary key default true check(singleton),
+  credential_hash bytea not null check(octet_length(credential_hash)=32)
+);
+alter table eg_notification.worker_config enable row level security;
+revoke all on eg_notification.worker_config from public,anon,authenticated,service_role;
+
+create function eg_notification.require_worker(p_secret text) returns void
+language plpgsql security definer set search_path='' as $$
+begin
+  if p_secret is null or length(p_secret)<>43 or not exists(
+    select 1 from eg_notification.worker_config w where w.singleton
+    and w.credential_hash=pg_catalog.sha256(pg_catalog.convert_to(p_secret,'UTF8'))
+  ) then raise exception 'Invalid notification worker credential' using errcode='42501'; end if;
+end;
+$$;
+create function eg_notification.worker_claim(p_secret text,p_limit int) returns table(id uuid,lease uuid)
+language plpgsql security definer set search_path='' as $$
+begin
+  perform eg_notification.require_worker(p_secret);
+  return query select * from eg_notification.claim_deliveries(p_limit);
+end;
+$$;
+create function eg_notification.worker_payload(p_secret text,p_id uuid,p_lease uuid) returns jsonb
+language plpgsql security definer set search_path='' as $$
+begin
+  perform eg_notification.require_worker(p_secret);
+  return eg_notification.delivery_payload(p_id,p_lease);
+end;
+$$;
+create function eg_notification.worker_finish(p_secret text,p_id uuid,p_lease uuid,p_outcome text,p_code text) returns void
+language plpgsql security definer set search_path='' as $$
+begin
+  perform eg_notification.require_worker(p_secret);
+  perform eg_notification.finish_delivery(p_id,p_lease,p_outcome,p_code);
+end;
+$$;
+create function public.notification_worker_claim(p_secret text,p_limit int) returns table(id uuid,lease uuid)
+language sql security invoker set search_path='' as $$select * from eg_notification.worker_claim(p_secret,p_limit)$$;
+create function public.notification_worker_payload(p_secret text,p_id uuid,p_lease uuid) returns jsonb
+language sql security invoker set search_path='' as $$select eg_notification.worker_payload(p_secret,p_id,p_lease)$$;
+create function public.notification_worker_finish(p_secret text,p_id uuid,p_lease uuid,p_outcome text,p_code text) returns void
+language sql security invoker set search_path='' as $$select eg_notification.worker_finish(p_secret,p_id,p_lease,p_outcome,p_code)$$;
+
+-- A test push is scoped to the caller's enrolled device, never another account/device.
+create function eg_notification.send_test(p_binding uuid) returns uuid
+language plpgsql security definer set search_path='' as $$
+declare u uuid:=auth.uid(); sess uuid:=(auth.jwt()->>'session_id')::uuid; dev uuid; nid uuid;
+begin
+  if not eg_notification.active_user(u) or not eg_notification.live_session(u,sess) then
+    raise exception 'Bildirim için geçerli kurum hesabıyla giriş yapınız.' using errcode='42501';
+  end if;
+  select d.id into dev from eg_notification.devices d
+  where d.binding_id=p_binding and d.user_id=u and d.session_id=sess;
+  if dev is null then raise exception 'Bu cihazın bildirim bağlantısı bulunamadı.' using errcode='42501'; end if;
+  perform pg_advisory_xact_lock(hashtextextended(u::text,1));
+  if exists(select 1 from public.notification_inbox n where n.recipient_id=u and n.kind='test' and n.created_at>now()-interval '1 minute')
+    then raise exception 'Yeni bir test için bir dakika bekleyiniz.' using errcode='22023'; end if;
+  insert into public.notification_inbox(recipient_id,kind,target_id,event_id,priority)
+    values(u,'test',u,gen_random_uuid(),'normal') returning id into nid;
+  insert into eg_notification.deliveries(notice_id,device_id) values(nid,dev);
+  return nid;
+end;
+$$;
+create function public.notification_send_test(p_binding uuid) returns uuid
+language sql security invoker set search_path='' as $$select eg_notification.send_test(p_binding)$$;
+
 create function eg_notification.delivery_stats() returns jsonb
 language sql stable security definer set search_path='' as $$
 select case when exists(select 1 from public.profiles p where p.id=auth.uid() and p.active is true and p.role='super_admin')
@@ -318,4 +388,12 @@ grant execute on function public.notification_register_device(text,text,text,uui
  public.notification_device_status(uuid),public.notification_delivery_stats() to authenticated;
 grant execute on function public.notification_claim(int),public.notification_payload(uuid,uuid),
  public.notification_finish(uuid,uuid,text,text) to service_role;
+revoke execute on function public.notification_worker_claim(text,int),public.notification_worker_payload(text,uuid,uuid),
+ public.notification_worker_finish(text,uuid,uuid,text,text), public.notification_send_test(uuid) from public,anon,authenticated,service_role;
+grant usage on schema eg_notification to anon;
+grant execute on function eg_notification.worker_claim(text,int),eg_notification.worker_payload(text,uuid,uuid),
+ eg_notification.worker_finish(text,uuid,uuid,text,text) to anon;
+grant execute on function public.notification_worker_claim(text,int),public.notification_worker_payload(text,uuid,uuid),
+ public.notification_worker_finish(text,uuid,uuid,text,text) to anon;
+grant execute on function eg_notification.send_test(uuid),public.notification_send_test(uuid) to authenticated;
 commit;

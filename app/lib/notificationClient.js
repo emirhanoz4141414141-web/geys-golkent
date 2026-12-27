@@ -64,3 +64,11 @@ export async function enableDevice(supabase,userId){
  }catch(e){await signal(reg.active,'EG_CLEAR').catch(()=>{});await sub.unsubscribe().catch(()=>{});throw e}
  return true
 }
+
+export async function sendDeviceTest(supabase,userId){
+ const record=readRecord()
+ if(!record?.binding||record.user!==userId)throw new Error('Önce bu cihazda bildirimleri etkinleştirin.')
+ const {data,error}=await supabase.rpc('notification_send_test',{p_binding:record.binding})
+ if(error)throw new Error(error.code==='22023'?'Yeni bir test için bir dakika bekleyiniz.':'Test bildirimi sıraya alınamadı.')
+ return data
+}

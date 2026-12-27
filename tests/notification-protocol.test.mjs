@@ -11,7 +11,7 @@ test('endpoint validation prevents arbitrary host requests',()=>{
  for(const url of ['http://fcm.googleapis.com/a','https://fcm.googleapis.com.evil.test/a','https://127.0.0.1/a','https://169.254.169.254/a','https://fcm.googleapis.com@evil.test/a','https://a.push.apple.com:99/a','https://foo:bar@fcm.googleapis.com/a'])assert.equal(isPushEndpoint(url),false,url)
 })
 test('push payload cannot disclose personal, reply, student, or document details',()=>{
- for(const kind of ['support_new','support_reply','announcement','digital_resource']){
+ for(const kind of ['support_new','support_reply','announcement','digital_resource','test']){
   const payload=makePushPayload({notice_id:id,binding_id:id,kind,priority:'urgent',description:'PRIVATE_DESCRIPTION',body:'PRIVATE_BODY',target_id:'PRIVATE_TARGET',recipient:'PRIVATE_RECIPIENT',endpoint:'PRIVATE_ENDPOINT'})
   assert.deepEqual(Object.keys(payload).sort(),['binding','body','id','title'])
   assert.ok(!JSON.stringify(payload).includes('PRIVATE'))

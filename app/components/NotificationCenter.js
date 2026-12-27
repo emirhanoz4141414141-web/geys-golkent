@@ -2,16 +2,16 @@
 import {useCallback,useEffect,useRef,useState} from 'react'
 import {Bell,BellRing,BellOff,CheckCheck,ChevronRight,Clock,FileText,Mail,Megaphone,ShieldCheck,X} from 'lucide-react'
 import {eligibleStaff,isUuid,noticeCopy} from '../lib/notificationProtocol.mjs'
-import {clearDevice,currentDevice,enableDevice,pushSupport} from '../lib/notificationClient'
+import {clearDevice,currentDevice,enableDevice,pushSupport,sendDeviceTest} from '../lib/notificationClient'
 import styles from './NotificationCenter.module.css'
 
-const icons={support_new:Mail,support_reply:Mail,announcement:Megaphone,digital_resource:FileText}
+const icons={support_new:Mail,support_reply:Mail,announcement:Megaphone,digital_resource:FileText,test:BellRing}
 const labels={normal:'',important:'Önemli',urgent:'Acil'}
 const defaultMessages={ios_install:'iPhone/iPad: Safari’den Paylaş → Ana Ekrana Ekle. Uygulamayı ana ekrandan açtıktan sonra bildirimleri etkinleştirin.',unsupported:'Bu tarayıcı telefon bildirimlerini desteklemiyor. Bildirim merkezini kullanabilirsiniz.',blocked:'Telefon bildirimleri engellenmiş. Tarayıcı veya telefon ayarlarından izin verin.',unconfigured:'Telefon bildirimleri henüz etkinleştirilmedi. Bildirim merkezi kullanılabilir.'}
 export default function NotificationCenter({supabase,profile,onNavigate}){
  const allowed=eligibleStaff(profile)
  const [open,setOpen]=useState(false),[rows,setRows]=useState([]),[unread,setUnread]=useState(0),[busy,setBusy]=useState(false),[status,setStatus]=useState('loading'),[enabled,setEnabled]=useState(false),[error,setError]=useState(''),[loadError,setLoadError]=useState(false),[filter,setFilter]=useState('all'),[page,setPage]=useState(0),[more,setMore]=useState(false)
- const [audit,setAudit]=useState(null)
+ const [audit,setAudit]=useState(null),[testMessage,setTestMessage]=useState(''),[testing,setTesting]=useState(false)
  const trigger=useRef(null),dialog=useRef(null),sequence=useRef(0),lastNotice=useRef(''),navigateRef=useRef(onNavigate)
  navigateRef.current=onNavigate
  const refresh=useCallback(async()=>{
@@ -42,6 +42,7 @@ export default function NotificationCenter({supabase,profile,onNavigate}){
  },[supabase,profile?.id,refresh])
  const go=useCallback(async row=>{
   if(!row||row.recipient_id!==profile?.id||!Object.hasOwn(noticeCopy,row.kind))return
+  if(row.kind==='test'){setOpen(true);await mark(row.id);return}
   if(navigateRef.current(row)===false){setError('Bu kayda artık erişim yetkiniz bulunmuyor.');return}
   await mark(row.id);setOpen(false)
  },[profile?.id,mark])
@@ -81,6 +82,13 @@ export default function NotificationCenter({supabase,profile,onNavigate}){
   catch(e){setError(e.message||'Bildirim ayarı yapılamadı.')}
   finally{setStatus(pushSupport());setBusy(false)}
  }
+ async function testDevice(){
+  if(testing||!enabled)return
+  setTesting(true);setTestMessage('');setError('')
+  try{await sendDeviceTest(supabase,profile.id);setTestMessage('Test bildirimi sıraya alındı. Ekranınızı kilitleyerek yaklaşık bir dakika bekleyin.');await refresh()}
+  catch(e){setError(e.message)}
+  finally{setTesting(false)}
+ }
  if(!allowed)return null
  return <div className={styles.root}>
   <button type="button" ref={trigger} className={styles.bell} aria-label={unread?'Bildirimler, '+unread+' okunmamış':'Bildirimler'} aria-haspopup="dialog" aria-expanded={open} onClick={()=>{setOpen(x=>!x);refresh()}}>
@@ -94,6 +102,7 @@ export default function NotificationCenter({supabase,profile,onNavigate}){
      <div><strong>{enabled?'Telefon bildirimleri açık':'Telefon bildirimleri'}</strong><p>{enabled?'Bu cihazda yeni bildirimleri alırsınız.':(defaultMessages[status]||'Uygulama kapalıyken de bildirim almak için etkinleştirin.')}</p></div>
      {(enabled||status==='supported')&&<button type="button" className={styles.enable} disabled={busy} onClick={toggle}>{busy?'…':enabled?'Kapat':'Etkinleştir'}</button>}
     </div>
+    {enabled&&<div className={styles.testBar}><button type="button" onClick={testDevice} disabled={testing}>{testing?'Sıraya alınıyor…':'Test bildirimi gönder'}</button>{testMessage&&<p role="status">{testMessage}</p>}</div>}
     <div className={styles.toolbar}><div className={styles.tabs}><button type="button" aria-pressed={filter==='all'} onClick={()=>{setFilter('all');setPage(0)}}>Tümü</button><button type="button" aria-pressed={filter==='unread'} onClick={()=>{setFilter('unread');setPage(0)}}>Okunmamış</button></div><button type="button" className={styles.mark} disabled={!unread} onClick={()=>mark(null)}><CheckCheck size={17}/> Tümünü okundu yap</button></div>
     {error&&<p className={styles.error} role="alert">{error}</p>}
     <div className={styles.list}>
