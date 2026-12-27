@@ -31,7 +31,7 @@ export async function uploadResource(supabase,bucket,path,file,mime,onProgress,o
    endpoint:url,
    chunkSize:CHUNK_SIZE,
    retryDelays:[0,1000,3000,5000,10000,20000],
-   headers:{authorization:'Bearer '+data.session.access_token,apikey:process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY||supabase.supabaseKey},
+   headers:{apikey:process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY||supabase.supabaseKey},
    async onBeforeRequest(req){
     const current=await supabase.auth.getSession()
     if(current.error||!current.data?.session?.access_token)throw new Error('Oturum sona erdi. Yeniden giriş yapınız.')
