@@ -1,5 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {runInNewContext} from 'node:vm'
 import {eligibleStaff,isPushEndpoint,makePushPayload,resultForError} from '../app/lib/notificationProtocol.mjs'
 const id='00000000-0000-4000-8000-000000000001'
 test('only active staff roles are eligible; parents and unknown roles fail closed',()=>{
@@ -22,4 +24,30 @@ test('retry, gone and permanent delivery errors are classified correctly',()=>{
  for(const code of [404,410])assert.equal(resultForError({statusCode:code}).outcome,'gone')
  for(const code of [429,500,503,undefined])assert.equal(resultForError({statusCode:code}).outcome,'retry')
  for(const code of [400,401,403])assert.equal(resultForError({statusCode:code}).outcome,'failed')
+})
+
+test('actual push worker requests sound/vibration without displaying wrong-device notifications',async()=>{
+ const handlers={}, shown=[]
+ const binding='00000000-0000-4000-8000-000000000002'
+ const fakeDb={
+  transaction(){
+   const tx={objectStore(){return {get(){queueMicrotask(()=>tx.oncomplete());return {result:binding}}}}}
+   return tx
+  },close(){}
+ }
+ const indexedDB={open(){const req={result:fakeDb};queueMicrotask(()=>req.onsuccess());return req}}
+ const self={addEventListener(name,fn){handlers[name]=fn},registration:{async showNotification(title,options){shown.push({title,options})}}}
+ runInNewContext(readFileSync(new URL('../public/notification-worker.js',import.meta.url),'utf8'),{self,indexedDB,URL})
+ async function push(body){
+  let done
+  handlers.push({data:{json:()=>body},waitUntil(p){done=p}})
+  await done
+ }
+ await push({id,binding,title:'Test bildirimi',body:'Bildirim çalışıyor'})
+ assert.equal(shown.length,1)
+ assert.equal(shown[0].options.silent,false)
+ assert.deepEqual(Array.from(shown[0].options.vibrate),[180,90,180])
+ assert.equal(shown[0].options.renotify,false)
+ await push({id,binding:id,title:'Wrong device',body:'DO NOT SHOW'})
+ assert.equal(shown.length,1)
 })

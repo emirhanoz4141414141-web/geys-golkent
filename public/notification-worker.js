@@ -38,7 +38,8 @@ self.addEventListener('push',event=>{
   if(binding!==p.binding)return
   await self.registration.showNotification(p.title.slice(0,80),{body:p.body.slice(0,180),
    icon:'/icons/e-golkent-192.webp',badge:'/icons/e-golkent-192.webp',tag:'eg-'+p.id,
-   renotify:false,data:{notice:p.id}})
+   // Ask the OS for an audible, tactile alert; Android/iOS still respect device settings.
+   silent:false,vibrate:[180,90,180],renotify:false,data:{notice:p.id}})
  })())
 })
 self.addEventListener('notificationclick',event=>{

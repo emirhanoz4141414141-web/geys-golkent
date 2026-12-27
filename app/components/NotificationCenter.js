@@ -99,7 +99,7 @@ export default function NotificationCenter({supabase,profile,onNavigate}){
     <div className={styles.heading}><div className={styles.headingIcon}><BellRing size={22}/></div><div><h2>Bildirim Merkezi</h2><p>{unread>0?unread+' okunmamış bildirim':'Tüm bildirimleriniz'}</p></div><button type="button" aria-label="Kapat" className={styles.close} onClick={()=>{setOpen(false);trigger.current?.focus()}}><X size={22}/></button></div>
     <div className={styles.device}>
      <div className={styles.deviceIcon}>{enabled?<BellRing size={21}/>:<BellOff size={21}/>}</div>
-     <div><strong>{enabled?'Telefon bildirimleri açık':'Telefon bildirimleri'}</strong><p>{enabled?'Bu cihazda yeni bildirimleri alırsınız.':(defaultMessages[status]||'Uygulama kapalıyken de bildirim almak için etkinleştirin.')}</p></div>
+     <div><strong>{enabled?'Telefon bildirimleri açık':'Telefon bildirimleri'}</strong><p>{enabled?'Bu cihazda bildirim alırsınız. Ses ve titreşim telefonunuzun bildirim ayarlarına bağlıdır.':(defaultMessages[status]||'Uygulama kapalıyken de bildirim almak için etkinleştirin.')}</p></div>
      {(enabled||status==='supported')&&<button type="button" className={styles.enable} disabled={busy} onClick={toggle}>{busy?'…':enabled?'Kapat':'Etkinleştir'}</button>}
     </div>
     {enabled&&<div className={styles.testBar}><button type="button" onClick={testDevice} disabled={testing}>{testing?'Sıraya alınıyor…':'Test bildirimi gönder'}</button>{testMessage&&<p role="status">{testMessage}</p>}</div>}
