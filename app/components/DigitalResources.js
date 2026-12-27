@@ -1,0 +1,227 @@
+'use client'
+import {useCallback,useEffect,useMemo,useRef,useState} from 'react'
+import {Archive,ArrowDownToLine,BookOpen,BookMarked,CheckCircle2,ChevronDown,ClipboardList,File,FileImage,FileSpreadsheet,FileText,Folder,FolderOpen,GraduationCap,Grid2X2,Heart,LibraryBig,List,LockKeyhole,Plus,RefreshCw,Search,ShieldCheck,UploadCloud,X,Eye,Pencil,Presentation,ScrollText} from 'lucide-react'
+import s from './DigitalResources.module.css'
+
+const BUCKET='digital-resources', TABLE='digital_resources', FAV='digital_resource_favorites'
+const MAX=25*1024*1024, PREVIEW_MAX=5*1024*1024
+const categories=[
+ ['hafizlik','Hafızlık',BookMarked,'mint'],
+ ['yuzune','Yüzüne Eğitim',BookOpen,'blue'],
+ ['kap',"Kur’an’ı Anlama",GraduationCap,'purple'],
+ ['tdb','Temel Dini Bilgiler',ScrollText,'amber'],
+ ['tecvit','Tecvit & Tashih',BookOpen,'teal'],
+ ['sinav','Sınav & Çalışma',ClipboardList,'rose'],
+ ['kurumsal','Kurumsal Belgeler',Folder,'slate'],
+ ['diger','Diğer Kaynaklar',FolderOpen,'blue']
+]
+const formats={
+ pdf:['application/pdf','PDF','pdf',FileText],
+ docx:['application/vnd.openxmlformats-officedocument.wordprocessingml.document','Word','word',FileText],
+ doc:['application/msword','Word','word',FileText],
+ xlsx:['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Excel','excel',FileSpreadsheet],
+ xls:['application/vnd.ms-excel','Excel','excel',FileSpreadsheet],
+ pptx:['application/vnd.openxmlformats-officedocument.presentationml.presentation','PowerPoint','ppt',Presentation],
+ ppt:['application/vnd.ms-powerpoint','PowerPoint','ppt',Presentation],
+ png:['image/png','Görsel','image',FileImage],jpg:['image/jpeg','Görsel','image',FileImage],
+ jpeg:['image/jpeg','Görsel','image',FileImage],webp:['image/webp','Görsel','image',FileImage],gif:['image/gif','Görsel','image',FileImage],
+ txt:['text/plain','Metin','text',FileText],csv:['text/csv','CSV','excel',FileSpreadsheet]
+}
+const ext=name=>String(name||'').split('.').pop().toLowerCase()
+const format=name=>formats[ext(name)]||['application/octet-stream','Dosya','text',File]
+const cat=id=>categories.find(c=>c[0]===id)?.[1]||'Diğer Kaynaklar'
+const size=n=>n<1024?n+' B':n<1048576?(n/1024).toLocaleString('tr-TR',{maximumFractionDigits:1})+' KB':(n/1048576).toLocaleString('tr-TR',{maximumFractionDigits:1})+' MB'
+const date=v=>new Intl.DateTimeFormat('tr-TR',{day:'numeric',month:'short',year:'numeric',timeZone:'Europe/Istanbul'}).format(new Date(v))
+const statusLabel={published:'Yayında',draft:'Taslak',archived:'Arşivde'}
+const clean=(v)=>String(v||'').toLocaleLowerCase('tr-TR').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/ı/g,'i')
+const blank=(category='hafizlik')=>({title:'',description:'',category,audience:'teachers',status:'published'})
+const errorText=e=>e?.message||'İşlem tamamlanamadı.'
+function saveBlob(blob,name){const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)}
+
+// Basic editable-format previews: extract bounded plain text from a DOCX locally.
+// No document is sent to a third-party viewer and no embedded HTML is rendered.
+async function wordText(blob){
+ const b=new Uint8Array(await blob.arrayBuffer()), d=new DataView(b.buffer);let end=-1
+ for(let i=b.length-22;i>=Math.max(0,b.length-65557);i--)if(d.getUint32(i,true)===0x06054b50){end=i;break}
+ if(end<0)throw Error('Word önizlemesi okunamadı.')
+ const entries=d.getUint16(end+10,true);let pos=d.getUint32(end+16,true)
+ for(let i=0;i<entries;i++){
+  if(pos+46>b.length||d.getUint32(pos,true)!==0x02014b50)break
+  const method=d.getUint16(pos+10,true),compressed=d.getUint32(pos+20,true),uncompressed=d.getUint32(pos+24,true),len=d.getUint16(pos+28,true),extra=d.getUint16(pos+30,true),comment=d.getUint16(pos+32,true),offset=d.getUint32(pos+42,true)
+  const name=new TextDecoder().decode(b.slice(pos+46,pos+46+len));pos+=46+len+extra+comment
+  if(name!=='word/document.xml')continue
+  if(uncompressed>2*1024*1024||offset+30>b.length||d.getUint32(offset,true)!==0x04034b50)throw Error('Belge önizleme sınırını aşıyor.')
+  const start=offset+30+d.getUint16(offset+26,true)+d.getUint16(offset+28,true)
+  if(start+compressed>b.length)throw Error('Word dosyası okunamadı.')
+  let bytes=b.slice(start,start+compressed)
+  if(method===8){
+   const reader=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();let total=0;const chunks=[]
+   while(true){const {value,done}=await reader.read();if(done)break;total+=value.length;if(total>2*1024*1024){await reader.cancel();throw Error('Belge önizleme sınırını aşıyor.')}chunks.push(value)}
+   bytes=new Uint8Array(await new Blob(chunks).arrayBuffer())
+  }else if(method!==0)throw Error('Bu belge biçiminin önizlemesi desteklenmiyor.')
+  const xml=new DOMParser().parseFromString(new TextDecoder().decode(bytes),'application/xml')
+  const ns='http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+  const paras=Array.from(xml.getElementsByTagNameNS(ns,'p')).map(p=>Array.from(p.getElementsByTagNameNS(ns,'t')).map(t=>t.textContent).join(''))
+  return paras.join('\n').slice(0,50000)||'Belgede görüntülenebilir metin bulunamadı.'
+ }
+ throw Error('Word belgesi okunamadı.')
+}
+
+export default function DigitalResources({supabase,profile}){
+ const manager=profile?.active===true&&['admin','super_admin'].includes(profile.role)
+ const allowed=profile?.active===true&&(manager||profile.role==='teacher')
+ const [items,setItems]=useState([]),[favorites,setFavorites]=useState(new Set()),[loading,setLoading]=useState(true),[error,setError]=useState(''),[notice,setNotice]=useState('')
+ const [category,setCategory]=useState('all'),[query,setQuery]=useState(''),[type,setType]=useState('all'),[sort,setSort]=useState('new'),[tab,setTab]=useState('published'),[view,setView]=useState('grid'),[limit,setLimit]=useState(24)
+ const [editor,setEditor]=useState(null),[files,setFiles]=useState([]),[saving,setSaving]=useState(false),[progress,setProgress]=useState(''),[formError,setFormError]=useState(''),[dragging,setDragging]=useState(false)
+ const [preview,setPreview]=useState(null),[action,setAction]=useState(''),[sheet,setSheet]=useState(0)
+ const fileInput=useRef(null),previewToken=useRef(0),blobUrl=useRef(null),dialogRef=useRef(null)
+ const refresh=useCallback(async()=>{
+  if(!allowed)return
+  setLoading(true);setError('')
+  try{
+   const data=[];let offset=0
+   while(true){
+    const r=await supabase.from(TABLE).select('*').order('created_at',{ascending:false}).order('id').range(offset,offset+199)
+    if(r.error)throw r.error; data.push(...(r.data||[]));if((r.data||[]).length<200)break;offset+=200
+   }
+   const favs=[];offset=0
+   while(true){
+    const r=await supabase.from(FAV).select('resource_id').eq('user_id',profile.id).order('resource_id').range(offset,offset+199)
+    if(r.error)throw r.error;favs.push(...(r.data||[]));if((r.data||[]).length<200)break;offset+=200
+   }
+   setItems(data);setFavorites(new Set(favs.map(r=>r.resource_id)))
+  }catch(e){setError('Kaynaklar yüklenemedi. '+errorText(e))}finally{setLoading(false)}
+ },[supabase,profile?.id,allowed])
+ useEffect(()=>{refresh()},[refresh])
+ useEffect(()=>{setLimit(24)},[category,query,type,sort,tab])
+ useEffect(()=>()=>{previewToken.current++;if(blobUrl.current)URL.revokeObjectURL(blobUrl.current)},[])
+ const visible=useMemo(()=>items.filter(x=>x.status==='published'),[items])
+ const scope=useMemo(()=>items.filter(x=>tab==='favorites'?x.status==='published'&&favorites.has(x.id):x.status===tab),[items,tab,favorites])
+ const results=useMemo(()=>{
+  const needle=clean(query.trim())
+  return scope.filter(x=>(category==='all'||x.category===category)&&(type==='all'||format(x.file_name)[2]===type)&&(!needle||clean([x.title,x.description,x.file_name,cat(x.category)].join(' ')).includes(needle))).sort((a,b)=>sort==='az'?a.title.localeCompare(b.title,'tr'):sort==='size'?b.file_size-a.file_size:sort==='old'?new Date(a.created_at)-new Date(b.created_at):new Date(b.created_at)-new Date(a.created_at))
+ },[scope,category,type,query,sort])
+ const clear=()=>{setCategory('all');setQuery('');setType('all')}
+ const closePreview=()=>{previewToken.current++;if(blobUrl.current)URL.revokeObjectURL(blobUrl.current);blobUrl.current=null;setPreview(null)}
+ const closeEditor=()=>{if(saving)return;setEditor(null);setFiles([]);setFormError('');setProgress('')}
+ useEffect(()=>{
+  if(!editor&&!preview)return
+  const el=dialogRef.current;const before=document.activeElement
+  el?.focus()
+  const listener=e=>{if(e.key==='Escape'){if(editor&&!saving)closeEditor();else if(preview)closePreview()}
+   if(e.key==='Tab'&&el){const nodes=Array.from(el.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], iframe')).filter(n=>n.getClientRects().length);const first=nodes[0],last=nodes[nodes.length-1];if(e.shiftKey&&(document.activeElement===first||document.activeElement===el)){e.preventDefault();last?.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus()}}
+  };document.addEventListener('keydown',listener);return()=>{document.removeEventListener('keydown',listener);before?.focus()}
+ },[Boolean(editor),Boolean(preview),saving])
+ const add=()=>{setFiles([]);setFormError('');setProgress('');setEditor(blank(category==='all'?'hafizlik':category))}
+ const edit=x=>{setFormError('');setProgress('');setFiles([]);setEditor({id:x.id,title:x.title,description:x.description,category:x.category,audience:x.audience,status:x.status,file_name:x.file_name})}
+ function choose(list){
+  if(saving)return
+  const picked=Array.from(list||[]),good=[],bad=[]
+  for(const f of picked){if(!formats[ext(f.name)]||!f.name||f.name.length>255||f.size<1||f.size>MAX)bad.push(f.name);else good.push(f)}
+  setFiles(prev=>[...prev,...good].slice(0,20))
+  setFormError(bad.length?'Desteklenmeyen veya 25 MB sınırını aşan dosya: '+bad.join(', '):files.length+good.length>20?'Bir işlemde en fazla 20 dosya eklenebilir.':'')
+ }
+ async function submit(e){
+  e.preventDefault();if(!manager||saving||!editor)return
+  if(editor.id&&!editor.title.trim())return setFormError('Kaynak başlığı zorunludur.')
+  if(!editor.id&&!files.length)return setFormError('En az bir dosya seçiniz.')
+  setSaving(true);setFormError('');setNotice('')
+  let done=0
+  try{
+   const base={description:editor.description.trim(),category:editor.category,audience:editor.audience,status:editor.status}
+   if(editor.id){
+    const r=await supabase.from(TABLE).update({...base,title:editor.title.trim(),updated_at:new Date().toISOString()}).eq('id',editor.id).select('id').single()
+    if(r.error)throw r.error
+    setNotice('Kaynak bilgileri güncellendi.')
+   }else{
+    for(let i=0;i<files.length;i++){
+     const f=files[i];setProgress((i+1)+' / '+files.length+' — '+f.name)
+     const path=profile.id+'/'+crypto.randomUUID()+'.'+ext(f.name), mime=format(f.name)[0]
+     const upload=await supabase.storage.from(BUCKET).upload(path,f,{contentType:mime,upsert:false,cacheControl:'0'})
+     if(upload.error)throw upload.error
+     const title=(files.length===1&&editor.title.trim()?editor.title.trim():f.name.replace(/\.[^.]+$/,'')).slice(0,160).trim()||f.name.slice(0,160)
+     const result=await supabase.from(TABLE).insert({...base,title,storage_path:path,file_name:f.name,file_size:f.size,mime_type:mime,uploaded_by:profile.id}).select('id').single()
+     if(result.error){await supabase.storage.from(BUCKET).remove([path]);throw result.error}
+     done++
+    }
+    setNotice(done+' kaynak '+(editor.status==='published'?'yayımlandı.':'taslak olarak kaydedildi.'))
+   }
+   setTab(editor.status);clear();setEditor(null);setFiles([]);await refresh()
+  }catch(err){setFormError((done?done+' dosya kaydedildi. Kalan dosyalar: ':'')+errorText(err));if(done){setFiles(prev=>prev.slice(done));await refresh()}}
+  finally{setSaving(false);setProgress('')}
+ }
+ async function toggleFavorite(x){
+  if(action)return;setAction('fav-'+x.id);setError('')
+  try{
+   const has=favorites.has(x.id)
+   const r=has?await supabase.from(FAV).delete().eq('resource_id',x.id).eq('user_id',profile.id):await supabase.from(FAV).insert({user_id:profile.id,resource_id:x.id})
+   if(r.error)throw r.error;setFavorites(prev=>{const next=new Set(prev);has?next.delete(x.id):next.add(x.id);return next})
+  }catch(e){setError('Favoriler güncellenemedi. '+errorText(e))}finally{setAction('')}
+ }
+ async function download(x){
+  if(action)return;setAction('download-'+x.id);setError('')
+  try{const {data,error}=await supabase.storage.from(BUCKET).download(x.storage_path);if(error)throw error;saveBlob(data,x.file_name)}
+  catch(e){setError('Dosya indirilemedi. '+errorText(e));if(preview)setPreview(p=>p?{...p,warning:'İndirme başarısız. Tekrar deneyiniz.'}:p)}finally{setAction('')}
+ }
+ async function open(x){
+  closePreview();const token=++previewToken.current;setSheet(0);setPreview({item:x,loading:true})
+  const extension=ext(x.file_name),kind=format(x.file_name)[2]
+  try{
+   if(!['pdf','image','text'].includes(kind)&&!['xlsx','docx','csv'].includes(extension)){if(token===previewToken.current)setPreview({item:x,warning:'Bu dosya biçimi için tarayıcı önizlemesi yok. Orijinal dosyayı indirebilirsiniz.'});return}
+   if(['xlsx','docx','csv','txt'].includes(extension)&&x.file_size>PREVIEW_MAX){if(token===previewToken.current)setPreview({item:x,warning:'Bu dosya önizleme boyut sınırını aşıyor. Orijinal dosyayı indirebilirsiniz.'});return}
+   const {data,error}=await supabase.storage.from(BUCKET).download(x.storage_path);if(error)throw error
+   if(token!==previewToken.current)return
+   if(kind==='pdf'||kind==='image'){
+    if(kind==='pdf'&&!(await data.slice(0,5).text()).startsWith('%PDF-'))throw Error('Geçerli PDF başlığı bulunamadı.')
+    if(token!==previewToken.current)return
+    blobUrl.current=URL.createObjectURL(new Blob([data],{type:format(x.file_name)[0]}));setPreview({item:x,url:blobUrl.current,kind})
+   }else if(extension==='xlsx'){
+    const E=await import('exceljs'),wb=new (E.default||E).Workbook();await wb.xlsx.load(await data.arrayBuffer())
+    const sheets=wb.worksheets.slice(0,20).map(ws=>({name:ws.name,rows:Array.from({length:Math.min(ws.rowCount,100)},(_,i)=>Array.from({length:Math.min(ws.columnCount,20)},(_,j)=>String(ws.getCell(i+1,j+1).text||'').slice(0,500)))}))
+    if(token===previewToken.current)setPreview({item:x,sheets,kind:'sheet'})
+   }else{
+    const text=extension==='docx'?await wordText(data):(await data.text()).slice(0,50000)
+    if(token===previewToken.current)setPreview({item:x,text,kind:'text'})
+   }
+  }catch(e){if(token===previewToken.current)setPreview({item:x,warning:'Önizleme açılamadı. Orijinal dosyayı indirmeyi deneyiniz.'})}
+ }
+ if(!allowed)return <div className={s.empty}><LockKeyhole size={36}/><h3>Bu alan için erişim yetkiniz yok.</h3></div>
+ const tabs=[['published','Tüm kaynaklar',visible.length],['favorites','Favorilerim',visible.filter(x=>favorites.has(x.id)).length],...(manager?[['draft','Taslaklar',items.filter(x=>x.status==='draft').length],['archived','Arşiv',items.filter(x=>x.status==='archived').length]]:[])]
+ return <div className={s.root}>
+  <section className={s.hero}>
+   <div className={s.heroBody}><div className={s.eyebrow}><LibraryBig size={17}/> E-GÖLKENT · EĞİTİM KAYNAKLARI</div><h2>Bilgiye tek noktadan<br/>erişim.</h2><p>Ders materyallerini, eğitim dokümanlarını ve kurumsal kaynakları keşfedin.</p><div className={s.heroActions}>{manager&&<button className={s.heroPrimary} onClick={add}><Plus size={19}/> Kaynak yükle</button>}<button className={s.heroSecondary} onClick={refresh} disabled={loading}><RefreshCw size={16} className={loading?s.spin:''}/> Yenile</button></div></div>
+   <div className={s.heroArt} aria-hidden="true"><div className={s.artOrbit}/><div className={s.artBack}><FolderOpen size={63}/><i/><i/></div><div className={s.artFront}><BookOpen size={50}/><i/><i/><i/></div><div className={s.artLock}><ShieldCheck size={23}/></div></div>
+   <div className={s.heroStats}><div><strong>{loading?'—':visible.length}</strong><span>Yayımlanan kaynak</span></div><div><strong>{categories.length}</strong><span>Kaynak kategorisi</span></div><div><strong>{loading?'—':visible.filter(x=>favorites.has(x.id)).length}</strong><span>Favorilerim</span></div></div>
+  </section>
+  <div className={s.sectionHeading}><h3>Kategoriler</h3><button className={s.textButton} onClick={()=>{setCategory('all');setTab('published')}}>Tüm kategoriler</button></div>
+  <div className={s.categories}>{categories.map(([id,label,Icon,tone])=><button key={id} type="button" aria-pressed={category===id} className={s.category+' '+(category===id?s.categoryActive:'')} onClick={()=>{setCategory(category===id?'all':id);setTab('published')}}><span className={s.catIcon+' '+s[tone]}><Icon size={21}/></span><span className={s.catInfo}><b>{label}</b><small>{loading?'—':visible.filter(x=>x.category===id).length} kaynak</small></span></button>)}</div>
+  <section className={s.library}>
+   <div className={s.tabs} role="group" aria-label="Kaynak görünümü">{tabs.map(([id,label,count])=><button key={id} onClick={()=>{setTab(id);clear()}} aria-pressed={tab===id} className={tab===id?s.selectedTab:''}>{id==='favorites'&&<Heart size={16}/>} {label} <span>{loading?'—':count}</span></button>)}</div>
+   <div className={s.filters}><label className={s.search}><Search size={19}/><input aria-label="Kaynak ara" placeholder="Başlık, dosya veya içerik açıklaması ara..." value={query} onChange={e=>setQuery(e.target.value)}/>{query&&<button aria-label="Aramayı temizle" onClick={()=>setQuery('')}><X size={17}/></button>}</label><select aria-label="Dosya türü" value={type} onChange={e=>setType(e.target.value)}><option value="all">Tüm dosya türleri</option><option value="pdf">PDF</option><option value="word">Word</option><option value="excel">Excel / CSV</option><option value="ppt">PowerPoint</option><option value="image">Görseller</option><option value="text">Metin</option></select><select aria-label="Sıralama" value={sort} onChange={e=>setSort(e.target.value)}><option value="new">En yeni</option><option value="old">En eski</option><option value="az">A–Z</option><option value="size">Dosya boyutu</option></select><div className={s.switch}><button aria-label="Kart görünümü" title="Kart görünümü" aria-pressed={view==='grid'} className={view==='grid'?s.switchActive:''} onClick={()=>setView('grid')}><Grid2X2 size={19}/></button><button aria-label="Liste görünümü" title="Liste görünümü" aria-pressed={view==='list'} className={view==='list'?s.switchActive:''} onClick={()=>setView('list')}><List size={20}/></button></div></div>
+   <div className={s.resultBar}><b>{category==='all'?tabs.find(t=>t[0]===tab)?.[1]:cat(category)}</b><span>{loading?'Yükleniyor…':results.length+' kaynak'}</span>{(category!=='all'||query||type!=='all')&&<button className={s.textButton} onClick={clear}>Filtreleri temizle</button>}</div>
+   {error&&<div role="alert" className={s.error}>{error}<button onClick={()=>setError('')} aria-label="Mesajı kapat"><X size={16}/></button></div>}
+   {notice&&<div role="status" className={s.notice}><CheckCircle2 size={17}/>{notice}<button onClick={()=>setNotice('')} aria-label="Mesajı kapat"><X size={16}/></button></div>}
+   {loading?<div className={s.loading}><RefreshCw className={s.spin} size={26}/> Kaynaklar yükleniyor…</div>:!results.length?<div className={s.empty}><div className={s.emptyIcon}>{tab==='favorites'?<Heart size={32}/>:tab==='archived'?<Archive size={32}/>:<FolderOpen size={34}/>}</div><h3>{error?'Kaynaklar görüntülenemedi':query||type!=='all'?'Aramanıza uygun kaynak bulunamadı':tab==='favorites'?'Henüz favoriniz yok':tab==='draft'?'Henüz taslak yok':tab==='archived'?'Arşivde kaynak yok':'Henüz kaynak eklenmedi'}</h3><p>{error?'Yenileyerek tekrar deneyebilirsiniz.':tab==='favorites'?'Sık kullandığınız kaynakları kalp simgesiyle favorilerinize ekleyin.':query||type!=='all'?'Farklı bir arama yapabilir veya filtreleri temizleyebilirsiniz.':manager?'Dosya yükleyerek bu alanı eğitim ve kurum kaynaklarınızla doldurun.':'İdare tarafından eklenen kaynaklar burada yer alacaktır.'}</p>{error?<button className={s.primary} onClick={refresh}>Tekrar dene</button>:query||type!=='all'?<button className={s.outline} onClick={clear}>Filtreleri temizle</button>:manager&&tab==='published'?<button className={s.primary} onClick={add}><Plus size={17}/> İlk kaynağı yükle</button>:null}</div>:
+    <div className={view==='grid'?s.resourceGrid:s.resourceList}>{results.slice(0,limit).map(x=>{const [,label,tone,Icon]=format(x.file_name);return <article className={s.resource} key={x.id}>
+     <div className={s.fileTop}><div className={s.fileIcon+' '+s[tone]}><Icon size={28}/></div><span className={s.format}>{label}</span>{x.audience==='management'&&<span title="Yalnızca idare" className={s.restricted}><LockKeyhole size={14}/></span>}{x.status==='published'&&<button className={s.favorite+' '+(favorites.has(x.id)?s.favorited:'')} onClick={()=>toggleFavorite(x)} title={favorites.has(x.id)?'Favoriden çıkar':'Favoriye ekle'} aria-label={favorites.has(x.id)?'Favoriden çıkar':'Favoriye ekle'} aria-pressed={favorites.has(x.id)} disabled={!!action}><Heart size={19} fill={favorites.has(x.id)?'currentColor':'none'}/></button>}</div>
+     <div className={s.fileBody}><small>{cat(x.category)}{x.status!=='published'?' · '+statusLabel[x.status]:''}</small><h4 title={x.title}>{x.title}</h4>{x.description&&<p title={x.description}>{x.description}</p>}<div className={s.meta}><span>{size(x.file_size)}</span><span>·</span><span>{date(x.created_at)}</span></div></div>
+     <div className={s.cardActions}><button className={s.viewBtn} onClick={()=>open(x)}><Eye size={16}/> İncele</button><button className={s.downloadBtn} onClick={()=>download(x)} disabled={!!action} title="Dosyayı indir" aria-label={x.title+' dosyasını indir'}>{action==='download-'+x.id?<RefreshCw className={s.spin} size={17}/>:<ArrowDownToLine size={18}/>}</button>{manager&&<button className={s.downloadBtn} onClick={()=>edit(x)} title="Kaynağı düzenle" aria-label={x.title+' kaynağını düzenle'}><Pencil size={16}/></button>}</div>
+    </article>})}</div>}
+   {!loading&&results.length>limit&&<button className={s.more} onClick={()=>setLimit(n=>n+24)}>Daha fazla göster <ChevronDown size={16}/></button>}
+  </section>
+  <div className={s.footer}><ShieldCheck size={15}/> Kurum içi güvenli erişim · E-GÖLKENT</div>
+  {editor&&<div className={s.overlay}><div className={s.modal} role="dialog" aria-modal="true" aria-labelledby="resource-editor-title" tabIndex={-1} ref={dialogRef}><div className={s.modalHeader}><div><h3 id="resource-editor-title">{editor.id?'Kaynağı düzenle':'Yeni kaynak yükle'}</h3><p>{editor.id?editor.file_name:'Bir veya birden fazla dosyayı koleksiyona ekleyin.'}</p></div><button className={s.iconButton} aria-label="Kapat" disabled={saving} onClick={closeEditor}><X size={22}/></button></div>
+   <form onSubmit={submit} className={s.editor}>
+    {!editor.id&&<><input ref={fileInput} type="file" multiple accept={Object.keys(formats).map(x=>'.'+x).join(',')} className={s.hidden} onChange={e=>{choose(e.target.files);e.target.value=''}}/><button type="button" className={s.dropzone+' '+(dragging?s.dropActive:'')} disabled={saving} onClick={()=>fileInput.current?.click()} onDragOver={e=>{e.preventDefault();if(!saving)setDragging(true)}} onDragLeave={()=>setDragging(false)} onDrop={e=>{e.preventDefault();setDragging(false);choose(e.dataTransfer.files)}}><UploadCloud size={30}/><b>Dosya seçin veya buraya bırakın</b><span>PDF, Word, Excel, PowerPoint, görsel ve metin · Dosya başına 25 MB</span></button>{files.length>0&&<div className={s.fileQueue}>{files.map((f,i)=><div key={i}><File size={16}/><b>{f.name}</b><small>{size(f.size)}</small><button type="button" disabled={saving} className={s.iconButton} aria-label={f.name+' dosyasını kaldır'} onClick={()=>setFiles(prev=>prev.filter((_,j)=>j!==i))}><X size={16}/></button></div>)}</div>}</>}
+    {(editor.id||files.length<=1)&&<label>Kaynak başlığı {editor.id?'':'(isteğe bağlı)'}<input maxLength={160} value={editor.title} required={!!editor.id} disabled={saving} placeholder="Boşsa dosya adı kullanılır" onChange={e=>setEditor({...editor,title:e.target.value})}/></label>}
+    <label>Açıklama<textarea rows={3} maxLength={3000} disabled={saving} value={editor.description} placeholder="Kaynağın içeriği, kullanım amacı veya notlar" onChange={e=>setEditor({...editor,description:e.target.value})}/></label>
+    <div className={s.formGrid}><label>Kategori<select value={editor.category} disabled={saving} onChange={e=>setEditor({...editor,category:e.target.value})}>{categories.map(c=><option key={c[0]} value={c[0]}>{c[1]}</option>)}</select></label><label>Erişim<select value={editor.audience} disabled={saving} onChange={e=>setEditor({...editor,audience:e.target.value})}><option value="teachers">Öğreticiler ve idare</option><option value="management">Yalnızca idare</option></select></label></div>
+    <label>Yayın durumu<select value={editor.status} disabled={saving} onChange={e=>setEditor({...editor,status:e.target.value})}><option value="published">Yayında</option><option value="draft">Taslak</option>{editor.id&&<option value="archived">Arşivle (öğreticilere gizle)</option>}</select></label>
+    {formError&&<div role="alert" className={s.error}>{formError}</div>}{progress&&<div role="status" className={s.notice}><RefreshCw size={17} className={s.spin}/>{progress}</div>}
+    <div className={s.modalActions}><button type="button" className={s.outline} disabled={saving} onClick={closeEditor}>Vazgeç</button><button className={s.primary} type="submit" disabled={saving}>{saving?'Kaydediliyor…':editor.id?'Değişiklikleri kaydet':editor.status==='draft'?'Taslak kaydet':'Yükle ve yayımla'}</button></div>
+   </form></div></div>}
+  {preview&&<div className={s.overlay}><div className={s.previewModal} role="dialog" aria-modal="true" aria-labelledby="resource-preview-title" tabIndex={-1} ref={dialogRef}><div className={s.modalHeader}><div><h3 id="resource-preview-title">{preview.item.title}</h3><p>{preview.item.file_name} · {size(preview.item.file_size)}</p></div><button className={s.iconButton} aria-label="Kapat" onClick={closePreview}><X size={22}/></button></div><div className={s.previewBody}>
+   {preview.loading?<div className={s.loading}><RefreshCw className={s.spin} size={27}/> Dosya açılıyor…</div>:preview.kind==='pdf'?<iframe title="PDF önizleme" src={preview.url} className={s.pdf}/>:preview.kind==='image'?<img alt={preview.item.title} src={preview.url} className={s.previewImage}/>:preview.kind==='sheet'?<><div className={s.sheetBar}><select aria-label="Çalışma sayfası" value={sheet} onChange={e=>setSheet(Number(e.target.value))}>{preview.sheets.map((x,i)=><option value={i} key={i}>{x.name}</option>)}</select><span>Önizleme · İlk 100 satır / 20 sütun</span></div><div className={s.sheetWrap}><table><tbody>{preview.sheets[sheet]?.rows.map((row,i)=><tr key={i}><th>{i+1}</th>{row.map((v,j)=><td key={j}>{v}</td>)}</tr>)}</tbody></table></div></>:preview.kind==='text'?<><p className={s.previewHint}>Metin önizleme · Tam biçimlendirme için orijinal dosyayı indirin.</p><pre className={s.textPreview}>{preview.text}</pre></>:<div className={s.empty}><File size={38}/><p>{preview.warning}</p></div>}
+   </div><div className={s.modalActions}><button className={s.outline} onClick={closePreview}>Kapat</button><button className={s.primary} disabled={!!action} onClick={()=>download(preview.item)}><ArrowDownToLine size={18}/> {action?'Hazırlanıyor…':'Orijinal dosyayı indir'}</button></div></div></div>}
+ </div>
+}
